@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { afterAll } from "vitest";
 import { setDefaultKeyStore, setDefaultSettingsResolver } from "../src/claudeAuth.js";
 import { setMcpSecretStore } from "../src/mcpServers.js";
 import { setOpenCodeKeyStore } from "../src/openCodeKey.js";
@@ -22,7 +23,7 @@ setReapOnExit(false);
 setAdvisoryFetch(async () => ({}));
 
 // كل ملف اختبار له مجلد بيانات مستقل: الجلسات المحفوظة في ملف ما تظهر في خادم ملف ثاني يشتغل بالتوازي
-process.env.SEEWORK_DATA_DIR = mkdtempSync(path.join(os.tmpdir(), "seework-test-"));
+const dataDir = (process.env.SEEWORK_DATA_DIR = mkdtempSync(path.join(os.tmpdir(), "seework-test-")));
 
 // الاختبارات ما تلمس مخزن كلمات المرور الحقيقي أبداً: مخزن في الذاكرة فيه مفتاح وهمي بصيغة صحيحة،
 // فلو اختبار حوّل لطريقة المفتاح تبقى الجلسة جاهزة (اختبارات المفتاح نفسها تمرّر مخزنها)
@@ -55,7 +56,17 @@ setDefaultKeyStore(() => {
 });
 
 // ولا تنسخ سكلز المستخدم وجلساته من ~/.claude الحقيقي: مجلد فاضي
-setDefaultSharedClaudeDir(mkdtempSync(path.join(os.tmpdir(), "seework-shared-claude-")));
+const sharedDir = mkdtempSync(path.join(os.tmpdir(), "seework-shared-claude-"));
+setDefaultSharedClaudeDir(sharedDir);
+
+// كانت تتراكم آلاف المجلدات في مجلد المؤقت. ملف لسا مفتوح يمنع الحذف: يبقى مجلده، وما يفشل اختبار بسببه
+afterAll(() => {
+  for (const dir of [dataDir, sharedDir]) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch { /* ملف مفتوح */ }
+  }
+});
 
 // ولا تقرأ إعدادات Claude الحقيقية على الجهاز (فحص عنوان API): بدون أي طبقة إعدادات
 setDefaultSettingsResolver(async () => []);

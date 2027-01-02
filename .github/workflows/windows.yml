@@ -1,8 +1,9 @@
 name: Windows CI
 
 on:
+  # فرع له طلب دمج ينفحص من pull_request. قبلها كان كل رفع يشغّل الفحوص مرتين وتتزاحم على الأجهزة
   push:
-    branches: ['**']
+    branches: [master]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -10,9 +11,14 @@ on:
 permissions:
   contents: read
 
+# رفع جديد على نفس طلب الدمج أو الفرع يلغي فحص القديم. غيره (master والعلامات) ما ينلغي
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
 jobs:
   verify:
-    name: Build, test and package on Windows
+    name: Build, test the app and its types
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -32,17 +38,12 @@ jobs:
       - run: pnpm build
       # اختبارات الخادم في server-tests تحت، مقسومة على أجهزة تشتغل مع بعض
       - run: pnpm -r --if-present --filter '!@seework/server' test
-      - run: pnpm desktop:build:unsigned
 
-  # الاسم لازم يبدأ بـ«Build, test»: النشر في seework-releases يتأكد من الفحوص بهذي البداية
-  server-tests:
-    name: Build, test server part ${{ matrix.part }} of 4
+  # لحاله: أطول خطوة، وما تعتمد على غيرها
+  package:
+    name: Build, test the installer packaging
     runs-on: windows-2022
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -56,8 +57,32 @@ jobs:
             pnpm-lock.yaml
             apps/desktop/runtime/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm --filter '@seework/server' exec vitest run --shard=${{ matrix.part }}/4
+      - run: pnpm desktop:build:unsigned
+
+  # الاسم لازم يبدأ بـ«Build, test»: النشر في seework-releases يتأكد من الفحوص بهذي البداية
+  server-tests:
+    name: Build, test server part ${{ matrix.part }} of 8
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.22.1'
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            apps/desktop/runtime/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      # التقسيم بالوقت مو بعدد الملفات (apps/server/vitest.sequencer.ts)
+      - run: pnpm --filter '@seework/server' exec vitest run --shard=${{ matrix.part }}/8
 
   audit:
     name: Audit workspace and desktop dependencies
@@ -80,7 +105,7 @@ jobs:
   sign:
     name: Build and verify signed installer
     if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
-    needs: [verify, server-tests, audit]
+    needs: [verify, package, server-tests, audit]
     runs-on: windows-2022
     timeout-minutes: 20
     environment: windows-signing
