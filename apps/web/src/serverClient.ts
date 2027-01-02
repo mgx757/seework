@@ -640,7 +640,7 @@ export function createServerClient() {
         if (event.type === "claude-auth") return setClaudeAuth({ info: event.info, ...(event.error ? { error: event.error } : {}), at: Date.now() });
         if (event.type === "codex-auth") return setCodexAuth({ info: event.info, ...(event.error ? { error: event.error } : {}) });
         if (event.type === "opencode-key") return setOpenCodeKey({ saved: event.saved, ...(event.error ? { error: event.error } : {}) });
-        if (event.type === "providers") return setProviders({ providers: event.providers, ...(event.error ? { error: event.error } : {}), ...(event.savedId ? { savedId: event.savedId } : {}), at: Date.now() });
+        if (event.type === "providers") return setProviders({ providers: event.providers, ...(event.fallback ? { fallback: event.fallback } : {}), ...(event.error ? { error: event.error } : {}), ...(event.savedId ? { savedId: event.savedId } : {}), at: Date.now() });
         if (event.type === "updates") return setUpdates(event.info);
         if (event.type === "preferences") return setPreferences(event.prefs);
         if (event.type === "claude-key-test") return setKeyTest({ result: event.result, message: event.message });

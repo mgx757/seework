@@ -10,7 +10,7 @@ import type { TeamPlan } from "./team.ts";
 import type { AskQuestion, PendingEdit, PendingTool, UsageTotals } from "./chat.ts";
 import type { ClaudeAuthInfo, ClaudeKeyTest, CodexAuthInfo, CustomAcpAgentInfo, Engine, EngineCommand, EngineLoginState, EnginePlan, EngineState, EngineStats, EngineStatus, LoginEngine, ModelChoice, PlanLimit, ProjectUsage, UsageWindow } from "./engines.ts";
 import type { AppConnectorState, InstructionFile, ToolkitFile, ToolkitItem, VoiceState } from "./toolkit.ts";
-import type { ModelProvider } from "./providers.ts";
+import type { FallbackState, ModelProvider } from "./providers.ts";
 import type { PrFailure } from "./pr.ts";
 import type { GitOverview, GitPull } from "./gitView.ts";
 import type { AuditEntry, FolderInfo, MemoryAction, MemoryEntry, MemoryProposalKind, TrustEntry } from "./project.ts";
@@ -328,7 +328,7 @@ export type ServerEvent =
   | { type: "claude-auth"; info: ClaudeAuthInfo; error?: string }
   | { type: "opencode-key"; saved: boolean; error?: string }
   /** المزوّدون بدون مفاتيحهم؛ savedId أو error لصاحب الطلب بس */
-  | { type: "providers"; providers: ModelProvider[]; savedId?: string; error?: string }
+  | { type: "providers"; providers: ModelProvider[]; fallback?: FallbackState; savedId?: string; error?: string }
   | { type: "codex-auth"; info: CodexAuthInfo; error?: string }
   /** نتيجة «اختبار المفتاح» (للطالب فقط) */
   | { type: "claude-key-test"; result: ClaudeKeyTest; message: string }

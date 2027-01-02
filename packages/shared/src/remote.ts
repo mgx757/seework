@@ -306,6 +306,7 @@ export const COMMAND_ACCESS: { [K in CommandType]: CommandAccess<CommandOf<K>> }
   "providers-check": "local-only",
   "provider-save": "local-only",
   "provider-delete": "local-only",
+  "fallback-save": "local-only",
   "set-codex-auth": "local-only",
   "save-codex-key": "local-only",
   "delete-codex-key": "local-only",

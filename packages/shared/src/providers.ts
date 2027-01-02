@@ -31,6 +31,31 @@ export interface ModelProvider {
   state: "off" | "checking" | "ok" | "error";
   error?: string;
   models: ProviderModel[];
+  quota?: ProviderQuota;
+}
+
+/** المتبقي من الحصة كما أعلنه المزوّد نفسه؛ اللي ما يعلنه ما نخمّنه */
+export interface ProviderQuota {
+  /** طلبات اليوم (في OpenRouter: للنماذج المجانية بس) */
+  requests?: { left: number; limit: number };
+  /** توكنات الدقيقة الحالية */
+  tokens?: { left: number; limit: number };
+  /** سقف الإنفاق على المفتاح نفسه بالدولار، ومتى يتجدد */
+  keyUsd?: { left: number; limit: number; reset?: "daily" | "weekly" | "monthly" };
+  /** المصروف اليوم بهذا المفتاح بالدولار */
+  todayUsd?: number;
+  at: number;
+}
+
+/** النموذج البديل: "" = بدون، و"free" = أي نموذج مجاني أو محلي متاح */
+export const ANY_FREE_MODEL = "free";
+export const MAX_FALLBACK_USD = 100;
+export interface FallbackState {
+  model: string;
+  /** سقف البديل المدفوع في اليوم */
+  dailyUsd?: number;
+  /** ما صُرف عليه اليوم */
+  spentUsd: number;
 }
 
 /** المخصص: يبدأ بهذا حتى ما يصادم اسم مزوّد يعرفه المحرّك */

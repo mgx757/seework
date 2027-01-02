@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { callsInText, chat, setChatFetch } from "../src/engines/openaiChat.js";
 import { fitHistory, pruneImages, pruneResults, retryScale, HuomAdapter } from "../src/engines/huom.js";
 import type { ApprovalDecision, ApprovalRequest, EngineHost, EngineStartOptions, SavedAttachment, SeeWorkToolSpec, TurnResult } from "../src/engines/types.js";
+import { ANY_FREE_MODEL } from "@seework/shared";
+import { fallbackState, saveFallback } from "../src/modelFallback.js";
 import { autoTargets, chatTargets, checkProviders, setProviderBackends, type ChatTarget } from "../src/providers.js";
 
 const KEY = "sk-provider-test-123456";
@@ -106,6 +108,75 @@ describe("محرّك HUOM", () => {
     expect((await s.turn("جرّب")).isError).toBe(false);
     expect(s.called).toEqual([]);
     expect(sent[3]!.body.tools).toBeUndefined();
+  });
+
+  describe("النموذج البديل", () => {
+    const models = () => sent.map((x) => x.body.model);
+    const fail = (status: number) => new Response("{}", { status });
+    /** رد بأداة أو نص، وتكلفته كما يعلنها OpenRouter */
+    const paid = (cost: number | undefined, tool = false) => sse(
+      { choices: [{ delta: tool ? { tool_calls: [{ index: 0, id: "p1", function: { name: "seework_app", arguments: '{"action":"list"}' } }] } : { content: "تم" }, finish_reason: "stop" }] },
+      { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, ...(cost === undefined ? {} : { cost }) } },
+    );
+    beforeEach(() => {
+      process.env.SEEWORK_DATA_DIR = dir;
+      saveFallback({ model: "" });
+    });
+
+    it("بدون بديل: المختار بيده يفشل بسببه. ومعه: يكمل الرد به، والرسالة الجاية ترجع للمختار", async () => {
+      replies = [fail(404)];
+      expect(await run({ model: "openrouter/a/big:free" }).turn("هلا")).toMatchObject({ isError: true });
+      saveFallback({ model: "openrouter/b/small:free" });
+      sent = [];
+      replies = [fail(404), say("من البديل"), say("من الأصلي")];
+      const s = run({ model: "openrouter/a/big:free" });
+      expect((await s.turn("هلا")).isError).toBe(false);
+      await s.turn("ثانية");
+      expect(models()).toEqual(["a/big:free", "b/small:free", "a/big:free"]);
+      expect(s.log.filter((l) => l.startsWith("notice:"))).toEqual(["notice:تعذّر نموذجك الآن، فيكمل الوكيل هذا الرد بالنموذج البديل b/small:free."]);
+    });
+
+    it("زحمة ثواني تنعاد مرة قبل الانتقال، والمفتاح المرفوض ما ينستر", async () => {
+      saveFallback({ model: ANY_FREE_MODEL });
+      replies = [fail(429), fail(429), say("تم")];
+      expect((await run({ model: "openrouter/a/big:free" }).turn("هلا")).isError).toBe(false);
+      expect(models()).toEqual(["a/big:free", "a/big:free", "b/small:free"]);
+      sent = [];
+      replies = [fail(401)];
+      expect(await run({ model: "openrouter/a/big:free" }).turn("هلا")).toMatchObject({ isError: true, errorCode: "invalid_credentials" });
+      expect(models()).toEqual(["a/big:free"]);
+    });
+
+    it("البديل نفسه تعذّر: ما يدور بينهم", async () => {
+      saveFallback({ model: "openrouter/b/small:free" });
+      replies = [fail(404), fail(404)];
+      expect(await run({ model: "openrouter/a/big:free" }).turn("هلا")).toMatchObject({ isError: true });
+      expect(models()).toEqual(["a/big:free", "b/small:free"]);
+    });
+
+    it("المدفوع يحتاج سقفاً، ويوقف وسط الشغل لما يوصله، والعدّ يبقى بعد إعادة التشغيل", async () => {
+      expect(() => saveFallback({ model: "openrouter/c/paid" })).toThrow("السقف");
+      expect(() => saveFallback({ model: "openrouter/c/paid", dailyUsd: 1000 })).toThrow("السقف");
+      saveFallback({ model: "openrouter/c/paid", dailyUsd: 0.5 });
+      replies = [fail(404), paid(0.3, true), paid(0.3, true)];
+      const s = run({ model: "openrouter/a/big:free" });
+      expect(await s.turn("هلا")).toMatchObject({ isError: true, errorCode: "quota_limit", usage: { costUsd: 0.6 } });
+      expect(models()).toEqual(["a/big:free", "c/paid", "c/paid"]);
+      expect(fallbackState()).toEqual({ model: "openrouter/c/paid", dailyUsd: 0.5, spentUsd: 0.6 });
+      sent = [];
+      replies = [fail(404)];
+      const again = run({ model: "openrouter/a/big:free" });
+      expect((await again.turn("هلا")).isError).toBe(true);
+      expect(models()).toEqual(["a/big:free"]);
+      expect(again.log.some((l) => l.includes("سقف اليوم"))).toBe(true);
+    });
+
+    it("المدفوع ما أعلن التكلفة: ينقفل بديل اليوم", async () => {
+      saveFallback({ model: "openrouter/c/paid", dailyUsd: 5 });
+      replies = [fail(404), paid(undefined)];
+      await run({ model: "openrouter/a/big:free" }).turn("هلا");
+      expect(fallbackState().spentUsd).toBe(5);
+    });
   });
 
   it("تلقائي: المشغول ننتقل للي بعده، والمدفوع ما ينختار؛ والمختار بيده ما يتبدّل", async () => {

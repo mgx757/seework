@@ -1309,6 +1309,12 @@ button.media-file-open:hover:enabled, .media-file .media-save:hover:enabled { ba
 .team-strip li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: calc(8px * var(--corner, 1)); }
 .em-tag { flex: none; margin-inline-start: auto; font-size: 12px; }
 .providers .trust-entries:empty { display: none; }
+.fallback { display: flex; flex-direction: column; gap: 10px; }
+.fallback fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; display: flex; flex-direction: column; gap: 8px; }
+.fallback legend { padding: 0; margin-block-end: 4px; font-weight: 600; }
+.fallback-choice { align-items: baseline; cursor: pointer; }
+.fallback-cap { flex: none; white-space: nowrap; }
+.fallback-cap .input { inline-size: 90px; flex: none; }
 .providers .key-row { flex-wrap: wrap; align-items: center; }
 .providers .key-row .input { min-width: 0; flex: 1 1 200px; }
 .provider-models > summary { cursor: pointer; font-size: 14px; }

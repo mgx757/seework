@@ -144,6 +144,8 @@ export async function submit(s: Session, text: string, attachments: Attachment[]
     s.planning = false;
     s.changingMode = false;
   }
+  s.cut = null;
+  s.cutTries = 0;
   s.pendingPlan = undefined;
   clearProblem(s);
   s.planInterrupted = false;
@@ -193,6 +195,8 @@ export async function interrupt(s: Session) {
   if (s.delegationRun) cancelDelegation(s);
   s.cancelAll("أوقف المستخدم التنفيذ.");
   s.stopRequested = true;
+  s.cut = null;
+  s.saveMeta();
   void s.stopToolProcs();
   endFix(s);
   // ننتظر الشبكة وما فيه دور شغّال في المحرّك: نلغي الإكمال المجدول وبس

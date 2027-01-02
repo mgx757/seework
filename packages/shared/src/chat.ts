@@ -63,6 +63,9 @@ export const MULTI_ANSWER_SEPARATOR = ", ";
 export const MODEL_FALLBACK_TEXT = "فأُكملت المحادثة بـ";
 /** الخادم توقف والدور شغّال. الواجهة تعرضه علامة جنب الرسالة لين يكمل الشغل (chatLayout.ts) */
 export const INTERRUPTED_NOTICE = "انقطع الدور بسبب إعادة تشغيل الخادم.";
+/** مهمة انقطعت وكمّلها SeeWork بعد إعادة التشغيل، أو تكرر انقطاعها فتُركت للمستخدم */
+export const CUT_RESUMED_NOTICE = "أُعيد تشغيل SeeWork والمهمة تعمل. يكمل الوكيل الآن من حيث توقف، ويمكنك إيقافه بزر الإيقاف.";
+export const CUT_GAVE_UP_NOTICE = "انقطعت هذه المهمة عدة مرات متتالية، فلن تكمل وحدها. أرسل رسالة إذا أردت المتابعة.";
 export const ENGINE_SWITCH_PREFIX = "تم تبديل المحرّك إلى ";
 
 /** حد طول الجواب الواحد (الإجابة الحرة) */

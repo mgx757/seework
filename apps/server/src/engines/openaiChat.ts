@@ -1,4 +1,4 @@
-import type { ChatTarget } from "../providers.js";
+import { noteLimits, type ChatTarget } from "../providers.js";
 import { imageUrl, type StoredImage } from "./huomImages.js";
 
 /**
@@ -167,6 +167,7 @@ export async function chat(t: ChatTarget, body: { messages: readonly ChatMessage
         ...(body.tools?.length ? { tools: body.tools } : {}), ...(body.maxTokens ? { max_tokens: body.maxTokens } : {}),
       }),
     });
+    noteLimits(t.provider, res.headers);
     if (!res.ok) {
       const text = (await res.text().catch(() => "")).slice(0, 4000);
       const after = Number(res.headers.get("retry-after"));

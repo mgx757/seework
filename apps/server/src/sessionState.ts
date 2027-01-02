@@ -95,8 +95,17 @@ export function meta(s: Session): SessionMeta {
     ...(s.checksSeen?.digest ? { checksSeen: s.checksSeen.digest } : {}),
     ...(s.unmerged !== undefined ? { unmerged: s.unmerged } : {}),
     ...(s.movedAt !== undefined ? { movedAt: s.movedAt } : {}),
+    ...(s.cut ? { cut: s.cut } : {}),
+    ...(s.cutTries ? { cutTries: s.cutTries } : {}),
+    ...(s.busy && (s.stopRequested || s.work?.hit) ? { halted: true as const } : {}),
+    ...run(s),
     ...workTime(s),
   };
+}
+
+function run(s: Session): Pick<SessionMeta, "run"> {
+  if (s.cut && s.cutWork) return { run: { cost: s.cutWork.costStart, ms: s.cutWork.workedMs } };
+  return s.busy && s.work ? { run: { cost: s.work.costStart, ms: s.work.workedMs, ...(s.work.since !== null ? { since: s.work.since } : {}) } } : {};
 }
 
 /**

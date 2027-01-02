@@ -13,6 +13,7 @@ import { clip, scope } from "./log.js";
 import { checkNodeVersion } from "./nodeInfo.js";
 import { dismissProblem, fixProblem } from "./problems.js";
 import { applyPackagesChoice, dismissPackages, linkPackages, planShared, relinkPackages } from "./packages.js";
+import { dropCut } from "./sessionCut.js";
 import { sendAfterPackages } from "./sessionTurns.js";
 import { reopenMerged } from "./sessionWorkspace.js";
 import { describeCopy, ProjectConfigError, readProjectConfig, writeProjectConfig } from "./projects.js";
@@ -153,11 +154,19 @@ export async function handleStartSession(ctx: Pick<ServerCtx, "sessions" | "broa
     // تعليمات الوكيل تنبني مع أول رسالة، فننتظر الفحص شوي بس
     if (!scratch) await Promise.race([checkNodeVersion(s), new Promise((r) => setTimeout(r, 1500))]);
     if (task && taskScope) {
+      const prompt = taskPrompt(task, cmd.task?.lang === "en" ? "en" : "ar");
+      const text = taskContext ? `${prompt}\n\n${taskContext}` : prompt;
+      // ينقفل SeeWork قبل ما توصل الرسالة للوكيل: محادثتها مربوطة وفاضية، فترسلها المرة الجاية
+      s.cut = { kind: "first", text };
+      s.saveMeta();
       const tasks = updateTask(taskScope, board!.dir, task.id, attempt ? { attempt: s.id, live: (x) => sessions.has(x) } : { sessionId: s.id });
       log.info(attempt ? "بدأت محاولة متوازية لمهمة من لوحة المشروع" : "بدأت جلسة لمهمة من لوحة المشروع", { sessionId: s.id, data: { task: task.id.slice(0, 8), engine } });
       broadcast({ type: "tasks", sessionId: s.id, scope: taskScope, dir: board!.dir, tasks });
-      const prompt = taskPrompt(task, cmd.task?.lang === "en" ? "en" : "ar");
-      await sendAfterPackages(s, taskContext ? `${prompt}\n\n${taskContext}` : prompt);
+      try {
+        await sendAfterPackages(s, text);
+      } finally {
+        dropCut(s);
+      }
     }
     if (first) {
       await sendAfterPackages(s, first.text, first.attachments);

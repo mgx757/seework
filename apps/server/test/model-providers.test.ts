@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { modelFit, remoteAllowed } from "@seework/shared";
-import { checkProviders, deleteProvider, hasSavedProviders, listProviders, localModelsVersion, openCodeProviders, providersVersion, saveProvider, setProviderBackends } from "../src/providers.js";
+import { checkProviders, deleteProvider, hasSavedProviders, listProviders, localModelsVersion, noteLimits, openCodeProviders, providersVersion, saveProvider, setProviderBackends } from "../src/providers.js";
 
 const KEY = "sk-provider-test-123456";
 let keys: Map<string, string>;
@@ -76,6 +76,28 @@ describe("مزوّدو النماذج", () => {
     expect(modelFit(one("lmstudio").models[0]!)).toBe("light");
     // OpenCode يكتشف LM Studio لحاله
     expect(await openCodeProviders()).toEqual({});
+  });
+
+  it("المتبقي من الحصة: OpenRouter مع فحص المفتاح، وGroq من ترويسات ردوده، وينمسح مع المفتاح", async () => {
+    routes["https://openrouter.ai/api/v1/models"] = { data: [] };
+    routes["https://openrouter.ai/api/v1/key"] = { data: { limit: 5, limit_remaining: 3.5, limit_reset: "monthly", usage_daily: 0.2, free_model_daily_requests: { used: 38, limit: 50, remaining: 12 } } };
+    saveProvider({ id: "openrouter", key: KEY });
+    const quota = async () => (await checkProviders(["openrouter"])).find((p) => p.id === "openrouter")!.quota;
+    expect(await quota()).toMatchObject({ requests: { left: 12, limit: 50 }, keyUsd: { left: 3.5, limit: 5, reset: "monthly" }, todayUsd: 0.2 });
+    // مفتاح بدون سقف، ورد ناقص: ما نخترع أرقاماً
+    routes["https://openrouter.ai/api/v1/key"] = { data: { limit: null, limit_remaining: null, free_model_daily_requests: { remaining: "x" } } };
+    expect(Object.keys((await quota())!)).toEqual(["at"]);
+
+    routes["https://api.groq.com/openai/v1/models"] = { data: [{ id: "llama", context_window: 8000 }] };
+    saveProvider({ id: "groq", key: KEY });
+    await checkProviders(["groq"]);
+    const groq = () => listProviders().find((p) => p.id === "groq")!.quota;
+    noteLimits("groq", new Headers());
+    expect(groq()).toBeUndefined();
+    noteLimits("groq", new Headers({ "x-ratelimit-remaining-requests": "14370", "x-ratelimit-limit-requests": "14400", "x-ratelimit-remaining-tokens": "0", "x-ratelimit-limit-tokens": "8000" }));
+    expect(groq()).toMatchObject({ requests: { left: 14370, limit: 14400 }, tokens: { left: 0, limit: 8000 } });
+    deleteProvider("groq");
+    expect(groq()).toBeUndefined();
   });
 
   it("Ollama: الأدوات والسياق من show، ونماذج التضمين ما تطلع", async () => {

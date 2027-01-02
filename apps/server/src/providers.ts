@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import path from "node:path";
-import { CUSTOM_PROVIDER_PREFIX, MAX_CUSTOM_PROVIDERS, MAX_PROVIDER_NAME, MODEL_ID, type ModelChoice, type ModelProvider, type ProviderModel } from "@seework/shared";
+import { CUSTOM_PROVIDER_PREFIX, MAX_CUSTOM_PROVIDERS, MAX_PROVIDER_NAME, MODEL_ID, type ModelChoice, type ModelProvider, type ProviderModel, type ProviderQuota } from "@seework/shared";
 import { atomicWriteFileSync } from "./atomic.js";
 import { systemKeyStore, type SecretStore } from "./claudeAuth.js";
 import { userDataDir } from "./datadir.js";
@@ -25,6 +25,7 @@ export function setProviderBackends(b: { store?: typeof storeFor; fetch?: typeof
   if (b.store) storeFor = b.store;
   if (b.fetch) doFetch = b.fetch;
   results.clear();
+  quotas.clear();
 }
 
 export class ProviderError extends Error {}
@@ -163,6 +164,7 @@ const stamps = new Map<string, object>();
 
 function changed(id: string) {
   results.delete(id);
+  quotas.delete(id);
   stamps.set(id, {});
   version++;
 }
@@ -220,6 +222,27 @@ const rows = (v: unknown): any[] => {
 };
 const isChat = (id: unknown) => typeof id === "string" && !/embed|whisper|rerank|(^|[-/])tts|guard/i.test(id);
 
+const quotas = new Map<string, ProviderQuota>();
+const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+const pair = (left: unknown, limit: unknown) => (count(left) !== undefined && count(limit) ? { left: count(left)!, limit: count(limit)! } : undefined);
+
+function openRouterQuota(d: any): ProviderQuota {
+  const requests = pair(d?.free_model_daily_requests?.remaining, d?.free_model_daily_requests?.limit);
+  const keyUsd = pair(d?.limit_remaining, d?.limit);
+  const reset = (["daily", "weekly", "monthly"] as const).find((x) => x === d?.limit_reset);
+  const todayUsd = count(d?.usage_daily);
+  return { ...(requests ? { requests } : {}), ...(keyUsd ? { keyUsd: { ...keyUsd, ...(reset ? { reset } : {}) } } : {}), ...(todayUsd !== undefined ? { todayUsd } : {}), at: Date.now() };
+}
+
+/** Groq يقول المتبقي في ترويسات كل رد: الطلبات لليوم، والتوكنات للدقيقة */
+export function noteLimits(provider: string, headers: Headers): void {
+  if (provider !== "groq") return;
+  const n = (name: string) => (headers.get(name) === null ? undefined : Number(headers.get(name)));
+  const requests = pair(n("x-ratelimit-remaining-requests"), n("x-ratelimit-limit-requests"));
+  const tokens = pair(n("x-ratelimit-remaining-tokens"), n("x-ratelimit-limit-tokens"));
+  if (requests || tokens) quotas.set(provider, { ...(requests ? { requests } : {}), ...(tokens ? { tokens } : {}), at: Date.now() });
+}
+
 const CLOUD_TIMEOUT = 12_000;
 /** المنفذ المقفول على ويندوز ياخذ ثواني لين يرفض، والخادم الشغّال على نفس الجهاز يرد فوراً */
 const LOCAL_TIMEOUT = 900;
@@ -232,10 +255,11 @@ const CLOUD: Def[] = [
     timeoutMs: CLOUD_TIMEOUT,
     async models(key) {
       // قائمة النماذج عامة وتنجح بأي مفتاح، فالمفتاح نفسه ينفحص هنا
-      const [list] = await Promise.all([
+      const [list, info] = await Promise.all([
         getJson("https://openrouter.ai/api/v1/models", { timeoutMs: CLOUD_TIMEOUT }),
         getJson("https://openrouter.ai/api/v1/key", { key, timeoutMs: CLOUD_TIMEOUT }),
       ]);
+      quotas.set("openrouter", openRouterQuota(info?.data));
       return rows(list.data).flatMap((m) => model(m.id, {
         name: m.name,
         context: m.context_length,
@@ -386,6 +410,7 @@ export function listProviders(): ModelProvider[] {
       state: r?.state ?? (d.kind === "cloud" && !keySaved ? "off" : "checking"),
       ...(r?.error ? { error: r.error } : {}),
       models: (r?.models ?? []).map(({ ref: _, ...m }) => m),
+      ...(r?.state === "ok" && quotas.has(d.id) ? { quota: quotas.get(d.id)! } : {}),
     };
   });
 }

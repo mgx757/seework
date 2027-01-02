@@ -6,6 +6,7 @@ import { clip, scope as logScope } from "./log.js";
 import { userDataDir } from "./datadir.js";
 import type { ServerCtx } from "./serverContext.js";
 import { handleStartSession } from "./serverSession.js";
+import { cutAlive, type cutTasks, dropCut, resumeCut } from "./sessionCut.js";
 import { boardAnchor, boardAt } from "./taskBoards.js";
 import { readTasks, taskSessions, unlinkTask } from "./tasks.js";
 
@@ -44,7 +45,11 @@ export interface QueueHooks {
   dropped?: () => unknown;
 }
 
+/** مهمة انقطعت وهي تعمل: محادثتها موجودة، فدورها قبل اللي ما بدأت */
+type CutItem = ReturnType<typeof cutTasks>[number];
+
 export class TaskQueue {
+  private cut: CutItem[] = [];
   private items: Item[] = [];
   /** بدأت وجلستها لسا ما صارت شغّالة */
   private readonly starting = new Map<Engine, number>();
@@ -58,9 +63,13 @@ export class TaskQueue {
     private readonly ctx: ServerCtx,
     private readonly limit: () => number,
     private readonly start: typeof handleStartSession = handleStartSession,
+    private readonly resume: typeof resumeCut = resumeCut,
   ) {}
 
-  list = (): QueuedTask[] => this.items.map(({ scope, id, engine, at }) => ({ scope, id, engine, at }));
+  list = (): QueuedTask[] => [
+    ...this.cut.map(({ session, board, task }) => ({ scope: board.scope, id: task, engine: session.engine, at: session.lastActivity })),
+    ...this.items.map(({ scope, id, engine, at }) => ({ scope, id, engine, at })),
+  ];
 
   private file = () => path.join(userDataDir(), "task-queue.json");
 
@@ -76,8 +85,17 @@ export class TaskQueue {
     }
   }
 
-  /** مرة عند تشغيل الخادم، قبل أي بداية جديدة. hooks: يرجّع دوال صاحب الطلب */
-  restore(hooks: (owner: QueueOwner) => QueueHooks) {
+  /** مرة عند تشغيل الخادم، قبل أي بداية جديدة. hooks: يرجّع دوال صاحب الطلب. cut: اللي انقطعت وهي تعمل */
+  restore(hooks: (owner: QueueOwner) => QueueHooks, cut: CutItem[] = []) {
+    this.cut = cut;
+    this.readSaved(hooks);
+    if (!this.items.length && !cut.length) return;
+    log.info("رجعت المهام المنتظرة بعد إعادة التشغيل", { data: { waiting: this.items.length, cut: cut.length } });
+    this.hold = setTimeout(this.release, HOLD_MS);
+    this.hold.unref();
+  }
+
+  private readSaved(hooks: (owner: QueueOwner) => QueueHooks) {
     let raw: unknown;
     try {
       raw = JSON.parse(readFileSync(this.file(), "utf8"));
@@ -95,10 +113,6 @@ export class TaskQueue {
         log.warn("لم ترجع مهمة منتظرة", { err });
       }
     }
-    if (!this.items.length) return;
-    log.info("رجعت المهام المنتظرة بعد إعادة التشغيل", { data: { waiting: this.items.length } });
-    this.hold = setTimeout(this.release, HOLD_MS);
-    this.hold.unref();
   }
 
   /** اتصلت الواجهة: اللي رجعت من التشغيل السابق تبدأ */
@@ -114,6 +128,7 @@ export class TaskQueue {
     clearTimeout(this.timer);
     clearTimeout(this.hold);
     this.items = [];
+    this.cut = [];
   }
 
   private running(engine: Engine): number {
@@ -161,8 +176,16 @@ export class TaskQueue {
 
   /** «ابدأ الحين» يتخطى الدور، و«شيلها» يرجّعها مهمة عادية */
   async decide(scope: unknown, id: unknown, action: unknown): Promise<void> {
+    if (action !== "start" && action !== "cancel") return;
+    const cut = this.cut.filter((x) => x.board.scope === scope && x.task === id);
+    if (cut.length) {
+      this.cut = this.cut.filter((x) => !cut.includes(x));
+      this.changed();
+      if (action === "cancel") for (const x of cut) dropCut(x.session);
+      else await Promise.all(cut.map((x) => this.continue(x)));
+    }
     const mine = this.items.filter((x) => x.scope === scope && x.id === id);
-    if (!mine.length || (action !== "start" && action !== "cancel")) return;
+    if (!mine.length) return;
     this.items = this.items.filter((x) => !mine.includes(x));
     if (action === "start") this.take(mine);
     this.changed();
@@ -198,9 +221,38 @@ export class TaskQueue {
     await x.on.started?.();
   }
 
+  /** يكمل مهمة مقطوعة، ومكانها محجوز لين تصير محادثتها شغّالة */
+  private async continue({ session }: CutItem): Promise<void> {
+    const { engine } = session;
+    this.starting.set(engine, (this.starting.get(engine) ?? 0) + 1);
+    try {
+      await this.resume(session);
+    } catch (err) {
+      log.error("تعذّر إكمال مهمة مقطوعة", { sessionId: session.id, err });
+    } finally {
+      this.starting.set(engine, this.starting.get(engine)! - 1);
+      this.wake();
+    }
+  }
+
+  /** المقطوعة أولاً: كانت شغّالة قبل اللي تنتظر */
+  private nextCut() {
+    if (!this.cut.length) return;
+    const left: CutItem[] = [];
+    for (const x of this.cut) {
+      // المستخدم كمّلها أو أوقفها بيده، أو مهمتها انحذفت أو «تمت»
+      if (!cutAlive(x.session)) dropCut(x.session);
+      else if (this.full(x.session.engine)) left.push(x);
+      else void this.continue(x);
+    }
+    const same = left.length === this.cut.length;
+    this.cut = left;
+    if (!same) this.changed();
+  }
+
   /** شي تغيّر (دور خلص، محادثة انحذفت، الحد تغيّر): نشوف من وصل دوره */
   wake() {
-    if (this.stopped || this.hold || !this.items.length || this.timer) return;
+    if (this.stopped || this.hold || (!this.items.length && !this.cut.length) || this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.next();
@@ -209,6 +261,7 @@ export class TaskQueue {
   }
 
   private next() {
+    this.nextCut();
     // مهمة انحذفت أو تعلّمت «تمت» أو بدأها المستخدم بيده وهي تنتظر
     const live = this.items.filter((x) => (x.on.valid?.() ?? true) && readTasks(x.scope).some((t) => t.id === x.id && !t.doneAt && (x.cmd.task?.attempt || !taskSessions(t).some((s) => this.ctx.sessions.has(s)))));
     const ready: Item[] = [];

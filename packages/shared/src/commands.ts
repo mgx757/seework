@@ -391,6 +391,8 @@ type ClientCommandBody =
   /** مفتاح خدمة معروفة (id وkey)، أو مزوّد مخصص (بدون id = جديد). key بدون قيمة = يبقى، وفاضي = ينحذف */
   | { type: "provider-save"; id?: string; name?: string; baseUrl?: string; key?: string }
   | { type: "provider-delete"; id: string }
+  /** النموذج البديل لمحرّك HUOM؛ الرد providers */
+  | { type: "fallback-save"; model: string; dailyUsd?: number }
   /** طريقة اتصال Codex ومفتاحه؛ الرد codex-auth بدون المفتاح */
   | { type: "set-codex-auth"; mode: CodexAuthMode }
   | { type: "save-codex-key"; key: string }

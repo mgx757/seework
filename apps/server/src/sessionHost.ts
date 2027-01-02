@@ -125,7 +125,10 @@ export function engineHost(s: Session, adapter: EngineAdapter): EngineHost {
       const { usage, isError, errorCode, models, plan } = result;
       const errorMessage = result.errorMessage ?? (isError ? connectionError : undefined);
       connectionError = undefined;
-      if (!isError) s.handoffSent = null;
+      if (!isError) {
+        s.handoffSent = null;
+        s.cutTries = 0;
+      }
       else rearmHandoff(s);
       if (s.planning && s.busy && !s.planInterrupted && !isError && plan?.trim()) {
         if (plan.length <= MAX_PLAN_CHARS) s.pendingPlan = { id: randomUUID(), text: plan.trim() };

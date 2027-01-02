@@ -1,3 +1,4 @@
+import type { Cut } from "./sessionCut.js";
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
@@ -91,6 +92,13 @@ export interface SessionMeta {
   workKind?: TaskKind;
   /** وقت الشغل الفعلي من بداية الجلسة */
   workMs?: number;
+  /** مهمة انقطعت وتنتظر إكمالها، وكم مرة انكملت بدون دور ينجح (sessionCut.ts) */
+  cut?: Cut;
+  cutTries?: number;
+  /** المستخدم (أو السقف) أوقف الدور وهو لسا يتوقف: ما يكمل لحاله */
+  halted?: true;
+  /** عدّ سقف الوقت والتكلفة للدور الشغّال */
+  run?: { cost: number; ms: number; since?: number };
   turnFailed?: true;
   unmerged?: number;
   /** عدد أحداث السجل لحظة نقل المحادثة من مجلد ثاني: لقطات التراجع قبلها تخص المجلد القديم */

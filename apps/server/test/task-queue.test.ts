@@ -370,3 +370,57 @@ describe("الانتظار يكمل بعد إعادة التشغيل", () => {
     n.q.stop();
   });
 });
+
+describe("المقطوعة والمنتظرة مع بعض", () => {
+  async function cutPair() {
+    const t = setup(1);
+    await t.run(0);
+    await t.run(1);
+    t.q.stop();
+    const taskId = t.ids[2]!;
+    const cutSession = { id: "cut", engine: "codex", status: "idle", closed: false, busy: false, cut: { kind: "turn" }, lastActivity: 1, workspace: {}, memory: { scope: t.scope, dir }, saveMeta: vi.fn() };
+    updateTask(t.scope, dir, taskId, { sessionId: "cut" });
+    const sessions = new Map<string, { status: string; engine: string; closed: boolean }>([["cut", cutSession]]);
+    const started: string[] = [];
+    const start = vi.fn(async (_c: unknown, cmd: { task?: { id: string } }) => {
+      started.push("new");
+      sessions.set("n", { status: "running", engine: "codex", closed: false });
+      updateTask(t.scope, dir, cmd.task!.id, { attempt: "n" });
+      return "n";
+    });
+    const resume = vi.fn(async (s: typeof cutSession) => {
+      started.push("cut");
+      s.cut = null as never;
+      s.status = "running";
+    });
+    const q = new TaskQueue({ sessions, broadcast: () => {} } as never, () => 1, start as never, resume as never);
+    q.restore(() => ({}), [{ session: cutSession as never, board: { scope: t.scope, dir }, task: taskId }]);
+    return { t, q, started, cutSession, sessions, taskId };
+  }
+
+  it("المقطوعة أولاً، والحد ينحسب عليها", async () => {
+    const { q, started, cutSession, taskId, t } = await cutPair();
+    expect(q.list().map((x) => x.id)).toEqual([taskId, t.ids[1]]);
+    q.release();
+    await settle();
+    expect(started).toEqual(["cut"]);
+    cutSession.status = "idle";
+    q.wake();
+    await settle();
+    expect(started).toEqual(["cut", "new"]);
+    q.stop();
+  });
+
+  it("المكان مشغول: تنتظر، وإلغاؤها من الدور يتركها للمستخدم", async () => {
+    const { q, started, cutSession, sessions, taskId, t } = await cutPair();
+    sessions.set("busy", { status: "running", engine: "codex", closed: false });
+    q.release();
+    await settle();
+    expect(started).toEqual([]);
+    await q.decide(t.scope, taskId, "cancel");
+    expect(cutSession.cut).toBeNull();
+    expect(cutSession.saveMeta).toHaveBeenCalled();
+    expect(q.list().map((x) => x.id)).toEqual([t.ids[1]]);
+    q.stop();
+  });
+});

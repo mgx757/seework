@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { modelFit, type ClientCommand, type EngineState, type ModelProvider, type ProviderModel } from "@seework/shared";
+import { modelFit, type ClientCommand, type EngineState, type FallbackState, type ModelProvider, type ProviderModel } from "@seework/shared";
 import { composerText as tx, serverText } from "./composerLocale";
+import { FallbackModel, quotaLines } from "./FallbackModel";
 import { EXTERNAL_REL, externalHref } from "./safeUrl";
 import { openAgents } from "./settingsNav";
 
 export interface ProvidersState {
   providers: ModelProvider[];
+  fallback?: FallbackState;
   error?: string;
   savedId?: string;
   at: number;
@@ -122,11 +124,14 @@ export function ProvidersSection(props: { state: ProvidersState | null; openCode
         </div>
       )}
 
+      {props.state?.fallback && <FallbackModel state={props.state.fallback} providers={list} connected={connected} savedAt={props.state.savedId === "fallback" ? props.state.at : undefined} save={ask} />}
+
       <h3>{tx("خدمات بمفتاح", "Services with a key")}</h3>
       <ul className="trust-entries">
         {list.filter((p) => p.kind === "cloud").map((p) => (
           <li key={p.id} className="box">
             {head(p)}
+            {quotaLines(p).map((l) => <p key={l} className="small-text">{l}</p>)}
             {p.id === "groq" && <p className="muted small-text">{tx("خطته المجانية محدودة بعدد قليل من التوكنات في الدقيقة، وقد لا تكفي وكيلاً.", "Its free plan allows few tokens per minute, which may not be enough for an agent.")}</p>}
             {problem(p)}
             {(!p.keySaved || changing === p.id) ? (

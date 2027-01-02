@@ -15,6 +15,9 @@ let dataDir: string;
 let projectDir: string;
 let logDir: string;
 
+/** أقصر من الحقيقي (1.5 ثانية) حتى ما ينتظر كل اختبار، والانتظار بعده أطول منه بكثير */
+const QUIET_MS = 300;
+const SETTLE_MS = 1300;
 beforeEach(() => {
   dataDir = mkdtempSync(path.join(os.tmpdir(), "seework-chain-data-"));
   projectDir = mkdtempSync(path.join(os.tmpdir(), "seework-chain-proj-"));
@@ -119,6 +122,7 @@ describe("البدء التلقائي عبر الخادم", () => {
     h = await startServer({
       port: 0,
       host: "127.0.0.1",
+      outcomeQuietMs: QUIET_MS,
       checkEngines: async () => [
         { engine: "claude-code", state: "ready" },
         codexReady ? { engine: "codex", state: "ready" } : { engine: "codex", state: "not-installed", message: "x" },
@@ -207,7 +211,7 @@ describe("البدء التلقائي عبر الخادم", () => {
 
   it("المهمة اللي خلصت وما فيها شي يندمج تنتقل لـ «مكتملة»، واللي تسأل أو فيها تعديلات تبقى", async () => {
     const { first } = await start();
-    const settle = () => new Promise((r) => setTimeout(r, 2500));
+    const settle = () => new Promise((r) => setTimeout(r, SETTLE_MS));
     adapters[1]!.host.onText("Which one do you want?");
     adapters[1]!.host.onTurnDone({ isError: false });
     await settle();
@@ -270,12 +274,12 @@ describe("البدء التلقائي عبر الخادم", () => {
     await report(true, true);
     adapter.host.onText("Shall I also rename it?");
     adapter.host.onTurnDone({ isError: false });
-    await new Promise((r) => setTimeout(r, 2200));
+    await new Promise((r) => setTimeout(r, SETTLE_MS));
     send({ type: "prompt", sessionId: chat, text: "yes" });
     await waitFor(() => adapter.sent.length === 2);
     adapter.host.onText("Renamed.");
     adapter.host.onTurnDone({ isError: false });
-    await new Promise((r) => setTimeout(r, 2500));
+    await new Promise((r) => setTimeout(r, SETTLE_MS));
     expect(tasks()[3]!.doneAt).toBeUndefined();
   }, 40_000);
 
@@ -286,7 +290,7 @@ describe("البدء التلقائي عبر الخادم", () => {
     expect(adapter.sent[1]).toMatch(/Before this task is closed[\s\S]*1\. tests pass[\s\S]*task_check/);
     await waitFor(() => !!tasks()[3]!.reports?.[chat]);
     adapter.host.onTurnDone({ isError: false });
-    await new Promise((r) => setTimeout(r, 2500));
+    await new Promise((r) => setTimeout(r, SETTLE_MS));
     expect(adapter.sent).toHaveLength(2);
     expect(tasks()[3]!.doneAt).toBeUndefined();
     // بلّغ متأخر في دور ثاني
@@ -317,7 +321,7 @@ describe("البدء التلقائي عبر الخادم", () => {
     adapters[1]!.interrupt = (() => adapters[1]!.host.onTurnDone({ isError: true, errorMessage: "stopped" })) as never;
     send({ type: "interrupt", sessionId: first.id });
     await waitFor(() => sessions().find((s) => s.id === first.id)!.status === "idle");
-    await new Promise((r) => setTimeout(r, 2500));
+    await new Promise((r) => setTimeout(r, SETTLE_MS));
     expect(sessions()).toHaveLength(2);
 
     send({ type: "prompt", sessionId: first.id, text: "go on" });

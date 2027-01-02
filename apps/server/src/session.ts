@@ -41,6 +41,7 @@ import { engineSource, scope, type ScopedLogger } from "./log.js";
 import type { FixState } from "./sessionFix.js";
 import type { PrFixRun } from "./prAutoFix.js";
 import type { SeenChecks } from "./checkGuard.js";
+import { cutFrom, type Cut } from "./sessionCut.js";
 import { trackWork, type WorkRun } from "./sessionLimit.js";
 import { trackTurnTime, type TurnClock } from "./engineStats.js";
 import { watchQuiet } from "./sessionQuiet.js";
@@ -188,6 +189,11 @@ export class Session {
   agentSent = 0;
   /** سقف التكلفة والوقت للشغل الحالي (sessionLimit.ts) */
   work: WorkRun | null = null;
+  /** انقطع شغلها بإعادة التشغيل وتنتظر دورها تكمل (sessionCut.ts) */
+  cut: Cut | null = null;
+  cutTries = 0;
+  /** عدّ السقف من قبل الانقطاع: الإكمال يكمّل عليه */
+  cutWork: Pick<WorkRun, "costStart" | "workedMs"> | null = null;
   /** سقف هذي الجلسة لحالها (`seework run`)، يغلب سقف المشروع */
   ownLimits?: WorkRun["limits"];
   /** وقت الدور وتكلفته للإحصائيات، وهل ننتظر أول فحص بعده (engineStats.ts) */
@@ -395,6 +401,12 @@ export class Session {
       this.log.warn("نسخة الجلسة مفقودة (حُذفت من الخارج)؛ تُعرض الجلسة ولا تعمل", { data: { worktree: this.workspace.worktreePath } });
     }
     if (saved) {
+      this.cut = cutFrom(saved, () => !!this.store?.readEvents(this.id).some((e) => e.type === "user-text"));
+      if (typeof saved.cutTries === "number" && saved.cutTries > 0) this.cutTries = saved.cutTries;
+      const run = saved.run;
+      // الوقت بين آخر حفظ وآخر حدث انكتب: الدور كان شغّال فيه
+      if (this.cut && typeof run?.cost === "number" && typeof run.ms === "number")
+        this.cutWork = { costStart: run.cost, workedMs: run.ms + (typeof run.since === "number" ? Math.max(0, this.lastActivity - run.since) : 0) };
       this.log.info("استُعيدت جلسة محفوظة", { data: { cwd, resumable: !!saved.engineSessionId, mode: this.workspace.mode } });
       // الخادم توقف والدور شغّال: نكتب إنه انقطع، والجلسة ترجع idle وما يشتغل المحرّك إلا برسالة جديدة
       if (saved.status === "running" || saved.status === "awaiting-approval" || saved.status === "awaiting-answer") {
@@ -585,15 +597,17 @@ export class Session {
   }
 
   setStatus(status: SessionStatus) {
-    if (status !== this.status) {
+    const changed = status !== this.status;
+    if (changed) {
       this.log.info("تغيّرت حالة الجلسة", { data: { from: this.status, to: status } });
       if (status === "running" && (this.status === "idle" || this.status === "error")) this.browser?.turnStart(this.id);
       this.status = status;
-      this.saveMeta();
     }
     watchQuiet(this);
     trackWork(this);
     trackTurnTime(this);
+    // بعد العدّاد: وقت بداية الدور ينحفظ معه (session.run)
+    if (changed) this.saveMeta();
     this.emitLive({ type: "session", session: this.info() });
   }
 

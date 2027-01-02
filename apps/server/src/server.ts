@@ -39,6 +39,8 @@ import { clip, getLogger, scope } from "./log.js";
 import { trustOptions } from "./projectTrust.js";
 import { runGh, type GhRunner } from "./pr.js";
 import { isEngineFailure, Session, type SessionOptions } from "./session.js";
+import { fallbackState, saveFallback } from "./modelFallback.js";
+import { cutTasks } from "./sessionCut.js";
 import { SessionStore, type SessionMeta } from "./store.js";
 import { adoptCliRuns } from "./cliRuns.js";
 import { chainHooks, taskFinished, TaskOutcomes } from "./taskChain.js";
@@ -94,6 +96,8 @@ export interface ServerOptions {
   scheduleTickMs?: number;
   /** كل كم نمر على قواعد الأحداث (الاختبارات) */
   automationTickMs?: number;
+  /** هدوء قبل الحكم على نتيجة مهمة (الاختبارات) */
+  outcomeQuietMs?: number;
   /** يفحص وكيل ACP مضاف واحد بعد إضافته أو تعديله؛ يُستبدل في الاختبارات */
   checkCustomEngine?: (engine: Engine) => Promise<EngineStatus | null>;
   /** إعادة فحص محرّك ما رد في وقته؛ الافتراضي الحقيقي بس لما فحص المحرّكات نفسه حقيقي */
@@ -191,6 +195,7 @@ export async function startServer({
   handlerSpy,
   scheduleTickMs,
   automationTickMs,
+  outcomeQuietMs,
   onReminder,
   checkEngines = realCheckEngines,
   checkCustomEngine = realCheckCustomEngine,
@@ -523,12 +528,12 @@ export async function startServer({
     broadcast({ type: "reminder", ...r, native: !!onReminder });
   };
   const ctx: ServerCtx = { prWatch, sessions, broadcast, store, auth, agents, createAdapter, sessionEmit, addSession, restore, refreshSharers, siblings, projectOpts, gh, nativePicker, engines, terminals, updates, preferences, planCache, enginePlan, remind, runSchedule: (scope, dir, id) => scheduler.runNow(scope, dir, id), taskLinked: (scope, id) => outcomes.linked(scope, id), taskQueue: null as never , automations: null as never};
-  outcomes = new TaskOutcomes(ctx);
+  outcomes = new TaskOutcomes(ctx, outcomeQuietMs);
   ctx.taskQueue = taskQueue = new TaskQueue(ctx, () => preferences.get().maxParallelTasks);
   const scheduler = new TaskScheduler(ctx);
   const automations = (ctx.automations = new AutomationWatcher(ctx));
   // قبل أول موعد أو حدث: الجدولة اللي مهمتها تنتظر ما تبدأ مرة ثانية
-  taskQueue.restore((o) => (o.kind === "chain" ? chainHooks(ctx, o) : o.kind === "schedule" ? scheduler.resume(o) : automations.resume(o)));
+  taskQueue.restore((o) => (o.kind === "chain" ? chainHooks(ctx, o) : o.kind === "schedule" ? scheduler.resume(o) : automations.resume(o)), cutTasks(sessions.values()));
 
   const http = createServer((req, res) => {
     // أداة التفويض من خادم MCP المحلي (seework-mcp.mjs)
@@ -619,7 +624,7 @@ export async function startServer({
     // إعداد Claude بدون المفتاح نفسه (آخر 4 أحرف بس)
     ws.send(JSON.stringify({ type: "claude-auth", info: authInfo() } satisfies ServerEvent));
     ws.send(JSON.stringify({ type: "opencode-key", saved: !!openCodeKey() } satisfies ServerEvent));
-    if (!deviceId) ws.send(JSON.stringify({ type: "providers", providers: listProviders() } satisfies ServerEvent));
+    if (!deviceId) ws.send(JSON.stringify({ type: "providers", fallback: fallbackState(), providers: listProviders() } satisfies ServerEvent));
     ws.send(JSON.stringify({ type: "codex-auth", info: codexAuthInfo() } satisfies ServerEvent));
     ws.send(JSON.stringify({ type: "updates", info: updates.info() } satisfies ServerEvent));
     ws.send(JSON.stringify({ type: "preferences", prefs: preferences.get() } satisfies ServerEvent));
@@ -743,12 +748,12 @@ export async function startServer({
         }
         return;
       }
-      if (cmd.type === "providers-check" || cmd.type === "provider-save" || cmd.type === "provider-delete") {
+      if (cmd.type === "providers-check" || cmd.type === "provider-save" || cmd.type === "provider-delete" || cmd.type === "fallback-save") {
         // المفتاح ما يُكتب في السجل ولا يرجع في أي رد
         done(true);
         void providerCommand(cmd, reply).catch((err) => {
           log.warn("رُفض أمر مزوّد نماذج", { data: { command: cmd.type, reason: clip((err as Error).message, 200) } });
-          reply({ type: "providers", providers: listProviders(), error: clip((err as Error).message, 200) });
+          reply({ type: "providers", fallback: fallbackState(), providers: listProviders(), error: clip((err as Error).message, 200) });
         });
         return;
       }
@@ -818,7 +823,7 @@ export async function startServer({
         })().catch((err: unknown) => fail((err as Error).message));
         return;
       }
-      const command = cmd as Exclude<ClientCommand, { type: "client-log" | "set-codex-auth" | "save-codex-key" | "delete-codex-key" | "save-opencode-key" | "delete-opencode-key" | "providers-check" | "provider-save" | "provider-delete" | ClaudeAuthCommand["type"] | "clone-repo" | "cancel-clone" | "place-clone" | "engine-setup" } | TerminalCommand>;
+      const command = cmd as Exclude<ClientCommand, { type: "client-log" | "set-codex-auth" | "save-codex-key" | "delete-codex-key" | "save-opencode-key" | "delete-opencode-key" | "providers-check" | "provider-save" | "provider-delete" | "fallback-save" | ClaudeAuthCommand["type"] | "clone-repo" | "cancel-clone" | "place-clone" | "engine-setup" } | TerminalCommand>;
       // قرار موافقة أو جواب من الصندوق وصل بعد ما انحل الطلب (تبويب ثاني، انتهى الدور، إيقاف): خطأ واضح للطالب بس
       if (msgId && (command.type === "approve" || command.type === "reject" || command.type === "answer")) {
         const s = sessions.get(command.sessionId);
@@ -965,10 +970,10 @@ export async function startServer({
     if (list.some((p) => LOCAL_PROVIDERS.includes(p.id) && p.models.length) && !modelsAbort.signal.aborted) void refreshOpenCodeModels();
   }, (err: unknown) => log.warn("تعذّر البحث عن نماذج على الجهاز", { err }));
 
-  async function providerCommand(cmd: Extract<ClientCommand, { type: "providers-check" | "provider-save" | "provider-delete" }>, reply: (e: ServerEvent) => void) {
+  async function providerCommand(cmd: Extract<ClientCommand, { type: "providers-check" | "provider-save" | "provider-delete" | "fallback-save" }>, reply: (e: ServerEvent) => void) {
     if (cmd.type === "providers-check") {
       const providers = await checkProviders();
-      broadcastLocal({ type: "providers", providers });
+      broadcastLocal({ type: "providers", fallback: fallbackState(), providers });
       sendHuomModels();
       // نشغّل OpenCode لحظات بس لو تغيّر اللي نعرفه عن النماذج
       const seen = JSON.stringify(providers.map((p) => [p.id, p.models]));
@@ -980,14 +985,20 @@ export async function startServer({
       modelsShown = any;
       return;
     }
+    if (cmd.type === "fallback-save") {
+      saveFallback(cmd);
+      broadcastLocal({ type: "providers", fallback: fallbackState(), providers: listProviders() });
+      reply({ type: "providers", fallback: fallbackState(), providers: listProviders(), savedId: "fallback" });
+      return;
+    }
     let savedId: string | undefined;
     if (cmd.type === "provider-save") savedId = saveProvider(cmd);
     else deleteProvider(cmd.id);
     log.info("تغيّر مزوّد نماذج", { data: { command: cmd.type, provider: savedId ?? cmd.id } });
     const providers = await checkProviders([savedId ?? cmd.id!]);
-    broadcastLocal({ type: "providers", providers });
+    broadcastLocal({ type: "providers", fallback: fallbackState(), providers });
     sendHuomModels();
-    if (savedId) reply({ type: "providers", providers, savedId });
+    if (savedId) reply({ type: "providers", fallback: fallbackState(), providers, savedId });
     for (const s of sessions.values()) if (s.engine === "opencode") s.credentialsChanged();
     void refreshOpenCodeModels();
   }
@@ -1239,7 +1250,7 @@ export async function startServer({
     }
   }
 
-  async function handle(cmd: Exclude<ClientCommand, { type: "client-log" | "set-codex-auth" | "save-codex-key" | "delete-codex-key" | "save-opencode-key" | "delete-opencode-key" | "providers-check" | "provider-save" | "provider-delete" | ClaudeAuthCommand["type"] | "clone-repo" | "cancel-clone" | "place-clone" | "engine-setup" } | TerminalCommand>, reply: (e: ServerEvent) => void, origin: ClientOrigin) {
+  async function handle(cmd: Exclude<ClientCommand, { type: "client-log" | "set-codex-auth" | "save-codex-key" | "delete-codex-key" | "save-opencode-key" | "delete-opencode-key" | "providers-check" | "provider-save" | "provider-delete" | "fallback-save" | ClaudeAuthCommand["type"] | "clone-repo" | "cancel-clone" | "place-clone" | "engine-setup" } | TerminalCommand>, reply: (e: ServerEvent) => void, origin: ClientOrigin) {
     if (cmd.type === "voice-state") return reply({ type: "voice-state", voice: voice.state() });
     if (cmd.type === "voice-install") return void voice.install(cmd.model);
     if (cmd.type === "voice-remove") return voice.remove(cmd.model);

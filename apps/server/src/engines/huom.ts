@@ -6,6 +6,7 @@ import { atomicWriteFileSync } from "../atomic.js";
 import { clip } from "../log.js";
 import { projectFiles, projectTree } from "../projectMap.js";
 import { resolveCommand } from "./check.js";
+import { type Fallback, fallbackFor, spendFallback } from "../modelFallback.js";
 import { autoTargets, chatTargets, freshProviders, MIN_CODING_CONTEXT, huomModels, type ChatTarget } from "../providers.js";
 import { CodingTools, isCodingTool, READ_TOOLS, VIEW_TOOL, WRITE_TOOLS, type ToolOutcome } from "./huomCoding.js";
 import { keepImage, type StoredImage } from "./huomImages.js";
@@ -49,6 +50,7 @@ const tokens = (text: string) => Math.ceil(text.length / 2.8);
 const IMAGE_TOKENS = 1_200;
 /** صور تنرسل مع كل نداء: الأقدم منها تتحول لسطر نص */
 const MAX_IMAGES = 6;
+const CUT_OFF = "(cut off: the app was closed)";
 const MAX_SHOTS = 4;
 const size = (m: ChatMessage) => tokens(m.content) + (m.role === "user" ? (m.images?.length ?? 0) * IMAGE_TOKENS : 0) + ("tool_calls" in m && m.tool_calls ? tokens(JSON.stringify(m.tool_calls)) : 0) + 6;
 
@@ -188,6 +190,12 @@ const REASON: Record<ChatError["kind"], (name: string, local: boolean) => string
   bad: (n) => `رد ${n} غير مفهوم. اختر نموذجاً آخر.`,
 };
 const CODE: Partial<Record<ChatError["kind"], string>> = { key: "invalid_credentials", credit: "quota_limit", rate: "rate_limit", model: "model_unavailable", busy: "provider_unavailable", offline: "connection_failed", timeout: "timeout" };
+/** أخطاء ينفع معها نموذج ثاني. المفتاح المرفوض والرد المكسور ما ينسترون: المستخدم لازم يعرف عنهم */
+const SWITCH: readonly ChatError["kind"][] = ["credit", "rate", "model", "busy", "timeout", "offline"];
+/** المزوّد قال انتظر أقل من هذا: نعيد مرة قبل ما ننتقل للبديل */
+const SHORT_WAIT_MS = 10_000;
+const CAPPED = "وصل النموذج البديل المدفوع إلى سقف اليوم. ارفع السقف من الإعدادات، قسم المزوّدين، أو اختر نموذجاً آخر.";
+const title = (t: ChatTarget) => t.name.split(" / ").slice(1).join(" / ") || t.name;
 /** للاختبارات: إعادة المحاولة بدون انتظار */
 export const retryScale = { value: 1 };
 export const NO_MODEL = "لا يوجد نموذج جاهز. أضف مفتاح OpenRouter من الإعدادات، أو شغّل LM Studio أو Ollama.";
@@ -236,6 +244,9 @@ export class HuomAdapter implements EngineAdapter {
   private closed = false;
   private planning = false;
   private unpriced = false;
+  /** الدور يكمل بالنموذج البديل، ووصل سقفه اليومي */
+  private backup: ChatTarget | null = null;
+  private capped = false;
   /** تعديلات ما انحسم فحصها بعد؛ تنمسح لما ينتهي الدور بدون خطأ */
   private unchecked: TurnCheck | null = null;
   /** ملفات المشروع لما بدأت المحادثة: ثابتة، فبداية التعليمات تبقى في كاش المزوّد */
@@ -269,6 +280,9 @@ export class HuomAdapter implements EngineAdapter {
       if (raw.v !== 1 || raw.id !== id || !Array.isArray(raw.messages)) return false;
       this.sessionId = id;
       this.history = raw.messages;
+      // انقفل SeeWork بقوة وسط الدور: سؤالين أو نتيجة أداة بدون رد بعدها ترفضها قوالب نماذج كثيرة
+      const last = this.history.at(-1)?.role;
+      if (last === "user" || last === "tool") this.history.push({ role: "assistant", content: CUT_OFF });
       return true;
     } catch {
       return false;
@@ -302,7 +316,11 @@ export class HuomAdapter implements EngineAdapter {
 
   async preflight(): Promise<string | null> {
     await freshProviders();
-    return this.candidates(chatTargets()).length ? null : this.missing();
+    return this.candidates(chatTargets()).length || this.fallback(new Set()) ? null : this.missing();
+  }
+
+  private fallback(failed: ReadonlySet<string>): Fallback {
+    return fallbackFor(failed, this.options.appOnly ? 0 : MIN_CODING_CONTEXT);
   }
 
   private missing() {
@@ -334,7 +352,7 @@ export class HuomAdapter implements EngineAdapter {
         if (!r.isError && !compacting) this.unchecked = null;
         // سؤالين أو نتيجة أداة بدون رد بعدها: قوالب نماذج كثيرة ترفضها
         const last = this.history.at(-1)?.role;
-        if (last === "user" || last === "tool") this.history.push({ role: "assistant", content: turn.signal.aborted ? "(stopped by the user)" : "(no reply: the model failed)" });
+        if (last === "user" || last === "tool") this.history.push({ role: "assistant", content: this.closed ? CUT_OFF : turn.signal.aborted ? "(stopped by the user)" : "(no reply: the model failed)" });
         this.save();
         if (!this.closed) this.host.onTurnDone({ usage: this.spent(), ...r });
       });
@@ -381,13 +399,30 @@ export class HuomAdapter implements EngineAdapter {
     const handoff = this.options.handoff?.() ?? "";
     const images = this.options.appOnly ? [] : attachments.filter((a) => a.mime.startsWith("image/")).flatMap((a) => this.image(a.path));
     this.history.push({ role: "user", content: [handoff, text, this.attached(attachments)].filter(Boolean).join("\n\n"), ...(images.length ? { images } : {}) });
+    // قبل أول رد: لو انقفل SeeWork الحين يبقى الطلب محفوظ
+    this.save();
 
     await freshProviders();
     if (!this.options.appOnly) this.tree ??= await startTree(this.options.cwd);
     if (!this.planning) await this.mcp?.refresh(signal);
     const used = new Set<string>();
     let queue = this.candidates(chatTargets());
-    if (!queue.length) return { isError: true, errorMessage: this.missing(), errorCode: "model_unavailable" };
+    const failed = new Set<string>();
+    this.backup = null;
+    this.capped = false;
+    /** السبب ينقال مرة، ومعه إن الرسالة الجاية ترجع لنموذجه. null = ما فيه بديل صالح */
+    const switchTo = (): "capped" | boolean => {
+      const next = this.fallback(failed);
+      if (!next || next === "capped") return next === "capped" ? "capped" : false;
+      this.backup = next.target;
+      queue = [next.id];
+      this.host.onNotice?.(next.target.free ? `تعذّر نموذجك الآن، فيكمل الوكيل هذا الرد بالنموذج البديل ${title(next.target)}.` : `تعذّر نموذجك الآن، فيكمل الوكيل هذا الرد بالنموذج البديل المدفوع ${title(next.target)}، ضمن سقفك اليومي.`);
+      return true;
+    };
+    if (!queue.length) {
+      const ok = switchTo();
+      if (ok !== true) return { isError: true, errorMessage: ok === "capped" ? CAPPED : this.missing(), errorCode: "model_unavailable" };
+    }
     if (images.length && !chatTargets().get(queue[0]!)?.vision) this.host.onNotice?.("لا يرى هذا النموذج الصور، أو لا يعلن مزوّده أنه يدعمها. أُرسلت رسالتك بدونها. اختر نموذجاً بجانبه «يرى الصور».");
     const rounds = this.options.appOnly ? MAX_ROUNDS.app : MAX_ROUNDS.coding;
     let same = 0;
@@ -400,6 +435,8 @@ export class HuomAdapter implements EngineAdapter {
     const verify = !this.options.appOnly && !this.planning && !saidNoRun(text);
     for (let round = 0; ; round++) {
       if (signal.aborted) return { isError: false, models: [...used] };
+      // وصل البديل المدفوع سقف اليوم وسط الشغل: اللي انكتب يبقى، وما نطلب منه غيره
+      if (this.capped) return { isError: true, errorMessage: CAPPED, errorCode: "quota_limit", models: [...used] };
       const target = chatTargets().get(queue[0]!);
       if (!target) return { isError: true, errorMessage: this.missing(), errorCode: "model_unavailable" };
       const offer = target.tools === false ? null : this.offer(target);
@@ -424,8 +461,25 @@ export class HuomAdapter implements EngineAdapter {
           round--;
           continue;
         }
-        // زحمة عابرة وسط شغل طويل: ننتظر ونعيد نفس النداء
         const delay = Math.max(RETRY_MS[tries] ?? 0, err.retryAfterMs ?? 0);
+        // المستخدم حدد بديلاً: ما ننتظر دقايق والشغل واقف. زحمة ثواني تنعاد مرة أول
+        const brief = tries === 0 && delay <= SHORT_WAIT_MS && (err.kind === "rate" || err.kind === "busy");
+        let capped = false;
+        if (!streamed && !brief && SWITCH.includes(err.kind)) {
+          failed.add(queue[0]!);
+          const next = this.fallback(failed);
+          // النت مقطوع: بديل في السحابة مثله، فننتظر الشبكة
+          if (err.kind !== "offline" || target.local || (next && next !== "capped" && next.target.local)) {
+            const ok = switchTo();
+            if (ok === true) {
+              tries = 0;
+              round--;
+              continue;
+            }
+            capped = ok === "capped";
+          }
+        }
+        // زحمة عابرة وسط شغل طويل: ننتظر ونعيد نفس النداء
         if (!streamed && tries < RETRY_MS.length && delay <= MAX_RETRY_MS && (err.kind === "rate" || err.kind === "busy" || err.kind === "timeout" || (err.kind === "offline" && !target.local))) {
           tries++;
           round--;
@@ -437,6 +491,7 @@ export class HuomAdapter implements EngineAdapter {
           if (signal.aborted) return { isError: false, models: [...used] };
           continue;
         }
+        if (capped) this.host.onNotice?.(CAPPED);
         return { isError: true, errorMessage: REASON[err.kind](target.name.split(" / ")[0]!, target.local), ...(CODE[err.kind] ? { errorCode: CODE[err.kind]! } : {}), network: err.kind === "offline" && !target.local };
       } finally {
         clearTimeout(loading);
@@ -685,6 +740,7 @@ export class HuomAdapter implements EngineAdapter {
   }
 
   private count(r: ChatReply, t: ChatTarget) {
+    if (this.backup && !t.free && t.provider === this.backup.provider && t.model === this.backup.model && spendFallback(r.usage?.cost)) this.capped = true;
     if (!r.usage) return;
     this.usage.inputTokens += Math.max(0, r.usage.input - r.usage.cached);
     this.usage.cacheReadTokens += r.usage.cached;

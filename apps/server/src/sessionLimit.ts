@@ -97,6 +97,7 @@ function stopAtLimit(s: Session, kind: "cost" | "time", spent = 0) {
   const w = s.work;
   if (!w || w.hit || s.closed) return;
   w.hit = kind;
+  s.saveMeta();
   if (w.timer) clearTimeout(w.timer);
   w.timer = null;
   s.log.warn("وصل العمل إلى الحد؛ جارٍ إيقافه", { data: { kind, spent, maxUsd: w.limits.costUsd, maxMinutes: w.limits.minutes } });
